@@ -108,6 +108,9 @@ class QuantPhysicsEngine:
                 self.next_discovery_at = time.time() + DISCOVERY_INTERVAL_SEC
                 raise
 
+            funding_map: dict[str, float] = {}
+            if hasattr(self.client, "fetch_all_funding_rates"):
+                funding_map = await self.client.fetch_all_funding_rates()
             exclude_tokenized = self.db.get_setting("exclude_tokenized_stocks", "true").lower() == "true"
             active_coins = self.db.list_active_coins()
             active_symbols = {c["symbol"] for c in active_coins}
@@ -119,6 +122,7 @@ class QuantPhysicsEngine:
             skipped_failed_cd = 0
             skipped_missed_cd = 0
             skipped_filtered = 0
+            skipped_funding = 0
 
             candidates: list[dict[str, Any]] = []
             for tk in tickers:
@@ -151,6 +155,11 @@ class QuantPhysicsEngine:
 
                 if abs(chg_pct) >= MAX_24H_SPIKE_PCT:
                     skipped_spike += 1
+                    continue
+
+                f_rate = funding_map.get(sym)
+                if f_rate is not None and abs(f_rate) >= FUNDING_CROWDING_LIMIT:
+                    skipped_funding += 1
                     continue
 
                 cd = cooldowns.get(sym)
@@ -328,6 +337,7 @@ class QuantPhysicsEngine:
                 "skipped_failed_cd": skipped_failed_cd,
                 "skipped_missed_cd": skipped_missed_cd,
                 "skipped_filtered": skipped_filtered,
+                "skipped_funding": skipped_funding,
                 "evaluated_count": evaluated_count,
                 "passed_symbols": added_symbols,
                 "top_rejected": top_rejected,
@@ -626,7 +636,7 @@ class QuantPhysicsEngine:
                                     "live_price": live_px,
                                     "confirmations_pct": pct,
                                     "confirmations": checks,
-                                    "gate_state": gate_state,
+                                    "gate_state": "IN_TRADE_LOCKED",
                                     "status_reason": f"OPEN {direction} (LOCKED) | {stage} | Conf {pct}%",
                                     "metrics": metrics,
                                 }
@@ -651,7 +661,7 @@ class QuantPhysicsEngine:
                     # Check Missed WATCHING past TP1 (if coin already had an active watching level)
                     prev_dir = coin.get("direction")
                     prev_tp1 = coin.get("tp1")
-                    if prev_dir and prev_tp1 and coin.get("entry_price"):
+                    if coin.get("gate_state") == "PASS" and prev_dir and prev_tp1 and coin.get("entry_price"):
                         missed = (prev_dir == "LONG" and live_px >= float(prev_tp1)) or (
                             prev_dir == "SHORT" and live_px <= float(prev_tp1)
                         )
@@ -678,8 +688,11 @@ class QuantPhysicsEngine:
                         ofi_15m, btc_beta_info, funding_rate, funding_src,
                     )
 
-                    # Open & strictly lock trade if signal fired AND confirmations >= 60% (3/5)
-                    if sig_dir is not None and pct >= MIN_CONFIRMATIONS_TO_OPEN * 20:
+                    funding_check = next((c for c in checks if c["name"] == "Funding / Crowding Guard"), {"passed": True, "detail": ""})
+                    funding_ok = bool(funding_check.get("passed", True))
+
+                    # Open & strictly lock trade ONLY if signal fired, confirmations >= 60%, AND Funding Guard passes (Hard Veto)
+                    if sig_dir is not None and pct >= MIN_CONFIRMATIONS_TO_OPEN * 20 and funding_ok:
                         now_ts = time.time()
                         coin.update(
                             {
@@ -700,7 +713,7 @@ class QuantPhysicsEngine:
                                 "sigma_bv": levels["sigma_bv"],
                                 "confirmations_pct": pct,
                                 "confirmations": checks,
-                                "gate_state": gate_state,
+                                "gate_state": "IN_TRADE_LOCKED",
                                 "status_reason": f"OPEN {sig_dir} (LOCKED) | {model} fired with {pct}% confirmations",
                                 "metrics": metrics,
                                 "opened_at": now_ts,
@@ -716,7 +729,10 @@ class QuantPhysicsEngine:
                     else:
                         # Exact human-readable reason why it is still WATCHING
                         missing = [c["name"] for c in checks if not c["passed"]]
-                        if sig_dir is None:
+                        if sig_dir is not None and not funding_ok:
+                            gate_state = "FUNDING_VETO"
+                            reason_txt = f"FUNDING VETO: {sig_dir} blocked ({funding_check.get('detail', '')}) — avoids heavy funding/squeeze"
+                        elif sig_dir is None:
                             reason_txt = self._explain_watching_reason(model, metrics, missing)
                         else:
                             reason_txt = f"Signal {sig_dir} active, but Conf {pct}% < {MIN_CONFIRMATIONS_TO_OPEN*20}% (missing: {', '.join(missing)})"
@@ -799,8 +815,15 @@ class QuantPhysicsEngine:
         exclude_tokenized = self.db.get_setting("exclude_tokenized_stocks", "true").lower() == "true"
 
         next_disc_sec = max(0, int(self.next_discovery_at - now))
-        recent_error_count = sum(1 for e in errors if (now - float(e["ts"])) < 3600)
-        health = "HEALTHY" if recent_error_count == 0 else ("DEGRADED" if recent_error_count < 5 else "ERROR")
+        recent_errors = [e for e in errors if (now - float(e["ts"])) < 3600]
+        latest_err_ts = max((float(e["ts"]) for e in recent_errors), default=0.0)
+        recovered = bool(self.last_live_scan_at and self.last_live_scan_at > latest_err_ts)
+        if not recent_errors or recovered:
+            health = "HEALTHY"
+        elif len(recent_errors) < 5:
+            health = "DEGRADED"
+        else:
+            health = "ERROR"
 
         active_snapshot = [
             {
@@ -837,7 +860,7 @@ class QuantPhysicsEngine:
                 [
                     f"Last Run: {_fmt_ts(latest_disc['finished_at'])} (Duration: {latest_disc['duration_sec']:.2f}s)",
                     f"Total $5M+ USDT Pairs: {latest_disc['total_5m_pairs']}",
-                    f"Skips -> Active: {latest_disc['skipped_active']} | Spike>=18%: {latest_disc['skipped_spike']} | FailedCD(24h): {latest_disc['skipped_failed_cd']} | MissedCD(4h): {latest_disc['skipped_missed_cd']} | Filtered: {latest_disc['skipped_filtered']}",
+                    f"Skips -> Active: {latest_disc['skipped_active']} | Spike>=18%: {latest_disc['skipped_spike']} | FailedCD(24h): {latest_disc['skipped_failed_cd']} | MissedCD(4h): {latest_disc['skipped_missed_cd']} | Funding>=0.05%: {latest_disc.get('skipped_funding', 0)} | Filtered: {latest_disc['skipped_filtered']}",
                     f"Evaluated: {latest_disc['evaluated_count']} | Passed/Added: {len(latest_disc['passed_symbols'])}",
                 ]
             )

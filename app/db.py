@@ -108,6 +108,7 @@ class Database:
                     skipped_failed_cd INTEGER NOT NULL,
                     skipped_missed_cd INTEGER NOT NULL,
                     skipped_filtered INTEGER NOT NULL,
+                    skipped_funding INTEGER NOT NULL DEFAULT 0,
                     evaluated_count INTEGER NOT NULL,
                     passed_symbols_json TEXT NOT NULL,
                     top_rejected_json TEXT NOT NULL
@@ -135,6 +136,10 @@ class Database:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 ("exclude_tokenized_stocks", "true"),
             )
+            try:
+                conn.execute("ALTER TABLE discovery_runs ADD COLUMN skipped_funding INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
 
     # --- Settings ---
     def get_setting(self, key: str, default: str = "") -> str:
@@ -343,8 +348,8 @@ class Database:
                 INSERT INTO discovery_runs (
                     started_at, finished_at, duration_sec, total_5m_pairs,
                     skipped_active, skipped_spike, skipped_failed_cd, skipped_missed_cd,
-                    skipped_filtered, evaluated_count, passed_symbols_json, top_rejected_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    skipped_filtered, skipped_funding, evaluated_count, passed_symbols_json, top_rejected_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     float(run["started_at"]),
@@ -356,6 +361,7 @@ class Database:
                     int(run["skipped_failed_cd"]),
                     int(run["skipped_missed_cd"]),
                     int(run.get("skipped_filtered", 0)),
+                    int(run.get("skipped_funding", 0)),
                     int(run["evaluated_count"]),
                     json.dumps(run.get("passed_symbols", [])),
                     json.dumps(run.get("top_rejected", [])),

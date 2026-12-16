@@ -4,7 +4,43 @@ const state = {
   activeTab: "radar",
   nextDiscoverySec: 0,
   latestDiagnosticReport: "",
+  balanceUsd: Number(localStorage.getItem("qpal_balance_usd")) || 20,
+  riskPct: Number(localStorage.getItem("qpal_risk_pct")) || 2,
+  lastRadarData: null,
 };
+
+function computeSafeSizing(coin) {
+  const entry = Number(coin.entry_price);
+  const sl = Number(coin.stop_loss);
+  if (!Number.isFinite(entry) || !Number.isFinite(sl) || entry <= 0) {
+    return null;
+  }
+  const slDistPct = Math.abs(entry - sl) / entry;
+  if (slDistPct <= 0.0005) return null;
+
+  // Realistic volatility-based leverage: keeps liquidation ~2x+ beyond SL (45% buffer / SL%)
+  const rawLev = Math.floor(0.45 / slDistPct);
+  const safeLev = Math.max(1, Math.min(20, rawLev));
+
+  const balance = Math.max(1, Number(state.balanceUsd) || 20);
+  const riskPct = Math.max(0.1, Number(state.riskPct) || 2);
+  const riskUsd = balance * (riskPct / 100);
+  const notionalUsd = riskUsd / slDistPct;
+  const marginUsd = Math.min(balance, notionalUsd / safeLev);
+  const effectiveNotional = marginUsd * safeLev;
+  const minMarginFor5 = 5 / safeLev;
+  const belowMinNotional = effectiveNotional < 5;
+
+  return {
+    safeLev,
+    slPct: (slDistPct * 100).toFixed(2),
+    riskUsd: riskUsd.toFixed(2),
+    marginUsd: marginUsd.toFixed(2),
+    notionalUsd: effectiveNotional.toFixed(2),
+    minMarginFor5: minMarginFor5.toFixed(2),
+    belowMinNotional,
+  };
+}
 
 function fmtPrice(v) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return "-";
@@ -45,6 +81,7 @@ function computeProgressPct(coin) {
 }
 
 function renderRadar(data) {
+  state.lastRadarData = data;
   const coins = data.active_coins || [];
   const counts = data.counts || { total: 0, open: 0, watching: 0 };
   document.getElementById("kpi-active").textContent = `${counts.total} / 20`;
@@ -115,6 +152,21 @@ function renderRadar(data) {
 
         <div class="checklist">${checkRows}</div>
 
+        ${(() => {
+          const sz = computeSafeSizing(c);
+          if (!sz) return "";
+          const levCls = sz.safeLev >= 12 ? "lev-warn" : "lev-safe";
+          return `
+            <div class="sizing-strip">
+              <div class="lvl-cell"><span>SAFE LEV</span><strong class="${levCls}">${sz.safeLev}x</strong></div>
+              <div class="lvl-cell"><span>MARGIN</span><strong>$${sz.marginUsd}</strong></div>
+              <div class="lvl-cell"><span>SIZE</span><strong>$${sz.notionalUsd}</strong></div>
+              <div class="lvl-cell"><span>SL DIST</span><strong>${sz.slPct}%</strong></div>
+              ${sz.belowMinNotional ? `<div class="sizing-warn">Binance min order $5 &mdash; need min margin $${sz.minMarginFor5} at ${sz.safeLev}x</div>` : ""}
+            </div>
+          `;
+        })()}
+
         <div class="physics-strip">
           <span>Z:<b>${m.z_kalman ?? "-"}</b></span>
           <span>VR4:<b>${m.vr_4 ?? "-"}</b></span>
@@ -171,6 +223,7 @@ function renderSystem(sys) {
       <div class="kpi-card"><div class="kpi-label">Skipped Spike&ge;18%</div><div class="kpi-val">${d.skipped_spike}</div></div>
       <div class="kpi-card"><div class="kpi-label">Skipped FailedCD</div><div class="kpi-val">${d.skipped_failed_cd}</div></div>
       <div class="kpi-card"><div class="kpi-label">Skipped MissedCD</div><div class="kpi-val">${d.skipped_missed_cd}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Skipped Fund&ge;0.05%</div><div class="kpi-val">${d.skipped_funding || 0}</div></div>
       <div class="kpi-card"><div class="kpi-label">Evaluated / Added</div><div class="kpi-val">${d.evaluated_count} / ${(d.passed_symbols || []).length}</div></div>
     `;
     const passed = d.passed_symbols || [];
@@ -407,6 +460,31 @@ function wireUI() {
   }, 1000);
 
   setInterval(refreshAll, 30000);
+
+  const balInp = document.getElementById("inp-balance");
+  const riskInp = document.getElementById("inp-risk-pct");
+  if (balInp) {
+    balInp.value = String(state.balanceUsd);
+    balInp.addEventListener("input", () => {
+      const v = Number(balInp.value);
+      if (Number.isFinite(v) && v > 0) {
+        state.balanceUsd = v;
+        localStorage.setItem("qpal_balance_usd", String(v));
+        if (state.lastRadarData) renderRadar(state.lastRadarData);
+      }
+    });
+  }
+  if (riskInp) {
+    riskInp.value = String(state.riskPct);
+    riskInp.addEventListener("input", () => {
+      const v = Number(riskInp.value);
+      if (Number.isFinite(v) && v > 0) {
+        state.riskPct = v;
+        localStorage.setItem("qpal_risk_pct", String(v));
+        if (state.lastRadarData) renderRadar(state.lastRadarData);
+      }
+    });
+  }
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

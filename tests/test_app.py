@@ -146,6 +146,7 @@ class MockBinanceClient:
             {"symbol": "SPIKEUSDT", "quoteVolume": "50000000", "priceChangePercent": "24.5", "lastPrice": "12.0"},
             {"symbol": "USDCUSDT", "quoteVolume": "400000000", "priceChangePercent": "0.01", "lastPrice": "1.0"},
             {"symbol": "GOOGLBUSDT", "quoteVolume": "25000000", "priceChangePercent": "1.5", "lastPrice": "190.0"},
+            {"symbol": "HIGHFUNDUSDT", "quoteVolume": "45000000", "priceChangePercent": "1.5", "lastPrice": "2.0"},
             {"symbol": "SMALLUSDT", "quoteVolume": "1200000", "priceChangePercent": "1.0", "lastPrice": "0.5"},
         ]
 
@@ -190,6 +191,9 @@ class MockBinanceClient:
 
     async def fetch_funding_rate(self, symbol: str) -> tuple[float | None, str]:
         return 0.0001, "fapi_funding"
+
+    async def fetch_all_funding_rates(self) -> dict[str, float]:
+        return {"HIGHFUNDUSDT": -0.0015}
 
 
 class QuantPhysicsAlphaLabTests(unittest.TestCase):
@@ -247,9 +251,10 @@ class QuantPhysicsAlphaLabTests(unittest.TestCase):
 
             # 1. Run 15m Discovery tick
             run = asyncio.run(engine.run_discovery_tick())
-            self.assertEqual(run["total_5m_pairs"], 6)       # Excludes SMALLUSDT (<$5M)
+            self.assertEqual(run["total_5m_pairs"], 7)       # Excludes SMALLUSDT (<$5M)
             self.assertEqual(run["skipped_spike"], 1)        # SPIKEUSDT (+24.5%)
             self.assertEqual(run["skipped_filtered"], 2)     # USDCUSDT + GOOGLBUSDT
+            self.assertEqual(run["skipped_funding"], 1)      # HIGHFUNDUSDT (-0.15%)
             self.assertEqual(run["evaluated_count"], 3)      # BTCUSDT, MEANUSDT, JUMPUSDT
 
             # 2. Test strict OPEN trade lock & TP1 breakeven lock
@@ -308,6 +313,7 @@ class QuantPhysicsAlphaLabTests(unittest.TestCase):
                     "tp3_trail_dist": 2.2,
                     "live_price": 50.2,
                     "sigma_bv": 1.0,
+                    "gate_state": "PASS",
                 }
             )
             client.live_price_override["MISSUSDT"] = 53.0  # Moved past TP1 (52.0) while WATCHING
@@ -371,6 +377,49 @@ class QuantPhysicsAlphaLabTests(unittest.TestCase):
                 r_set = tc.post("/api/settings", json={"exclude_tokenized_stocks": False})
                 self.assertEqual(r_set.status_code, 200)
                 self.assertFalse(r_set.json()["exclude_tokenized_stocks"])
+
+
+
+    def test_hard_funding_veto(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / "funding_veto.db")
+            client = MockBinanceClient()
+            engine = QuantPhysicsEngine(db, client)
+
+            # Force a clean KALMAN_VR SHORT signal on the latest bar
+            klines = make_synthetic_klines(120, mode="mean_revert", seed=7)
+            pa = compute_physics_arrays(klines)
+            # Find a bar where KALMAN_VR fires SHORT, slice up to that bar
+            fire_idx = next(
+                i for i in range(60, len(klines))
+                if evaluate_model_signal_at_bar(pa, "KALMAN_VR", i) == "SHORT"
+            )
+            client.klines_4h_override["CFGVETO"] = klines[: fire_idx + 1]
+
+            # Override funding rate to -0.15% (crowded short, must veto SHORT)
+            async def _bad_funding(sym: str) -> tuple[float | None, str]:
+                return -0.0015, "fapi_funding"
+
+            client.fetch_funding_rate = _bad_funding  # type: ignore[method-assign]
+            db.upsert_active_coin(
+                {
+                    "symbol": "CFGVETO",
+                    "assigned_model": "KALMAN_VR",
+                    "pf_1y": 1.50,
+                    "pf_6m": 2.20,
+                    "trades_1y": 30,
+                    "trades_6m": 15,
+                    "win_rate_1y": 60.0,
+                    "status": "WATCHING",
+                }
+            )
+            asyncio.run(engine.run_live_scan())
+            c = db.get_active_coin("CFGVETO")
+            self.assertIsNotNone(c)
+            self.assertEqual(c["status"], "WATCHING")
+            self.assertFalse(c["is_locked"])
+            self.assertEqual(c["gate_state"], "FUNDING_VETO")
+            self.assertIn("FUNDING VETO", c["status_reason"])
 
 
 if __name__ == "__main__":

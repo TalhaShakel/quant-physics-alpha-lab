@@ -184,3 +184,25 @@ class BinanceVisionClient:
         except Exception:
             pass
         return None, "spot_crowding_proxy"
+
+    async def fetch_all_funding_rates(self) -> dict[str, float]:
+        """Bulk-fetch all Binance Futures funding rates in one call for Discovery filtering."""
+        try:
+            client = await self._get_client()
+            resp = await client.get(f"{BINANCE_FAPI_BASE_URL}/premiumIndex", timeout=6.0)
+            if resp.status_code == 200:
+                rows = resp.json()
+                if isinstance(rows, list):
+                    out: dict[str, float] = {}
+                    for r in rows:
+                        sym = str(r.get("symbol", "")).upper()
+                        rate = r.get("lastFundingRate")
+                        if sym and rate is not None:
+                            try:
+                                out[sym] = float(rate)
+                            except (TypeError, ValueError):
+                                continue
+                    return out
+        except Exception:
+            pass
+        return {}
