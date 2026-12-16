@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#090d16" />
+  <title>Quant Physics Alpha Lab (:8086)</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/icon.svg" alt="Quant Physics Alpha Lab" />
+      <div>
+        <div class="brand-title">Quant Physics Alpha Lab</div>
+        <div class="brand-sub">PORT 8086 &bull; PURE-MATH MICROSTRUCTURE &bull; BINANCE VISION</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="health-pill" class="pill ok">HEALTHY</span>
+      <span id="timer-pill" class="pill">15m Disc: --:--</span>
+      <button id="btn-scan-now" class="btn">Scan Now</button>
+      <button id="btn-discover-now" class="btn primary">Run 15m Discovery</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="radar">Live Radar</button>
+    <button class="tab-btn" data-tab="backtest">Backtest Lab</button>
+    <button class="tab-btn" data-tab="journal">Trade Journal</button>
+    <button class="tab-btn" data-tab="system">System (Flight Recorder)</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: LIVE RADAR -->
+    <section id="tab-radar" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Active Universe</div>
+          <div class="kpi-val" id="kpi-active">0 / 20</div>
+          <div class="kpi-sub">Single highest-PF model per coin</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">OPEN (Locked)</div>
+          <div class="kpi-val" id="kpi-open" style="color:var(--green)">0</div>
+          <div class="kpi-sub">Entry/SL/TPs strictly locked</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">WATCHING</div>
+          <div class="kpi-val" id="kpi-watching" style="color:var(--amber)">0</div>
+          <div class="kpi-sub">Auto-removed past TP1 (4h CD)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Last Scan</div>
+          <div class="kpi-val" id="kpi-scan-dur">0.00s</div>
+          <div class="kpi-sub">60s live monitor loop</div>
+        </div>
+      </div>
+      <div id="radar-grid" class="cards-grid"></div>
+    </section>
+
+    <!-- TAB 2: BACKTEST LAB -->
+    <section id="tab-backtest" class="tab-panel">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">1-Year (2190 &times; 4H) &amp; 6-Month (1095 &times; 4H) Pure-Math Backtest</h2>
+          <span class="pill">0.10% RT Fee &bull; Pass: 1Y PF &ge; 1.30, 6M PF &ge; 1.15, Trades &ge; 10</span>
+        </div>
+        <div class="input-row">
+          <input id="bt-symbol" class="text-input" type="text" placeholder="e.g. BTCUSDT, SOLUSDT, ENAUSDT" value="BTCUSDT" />
+          <button id="btn-run-bt" class="btn primary">Run 3-Model Physics Backtest</button>
+        </div>
+        <div id="bt-result"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TRADE JOURNAL -->
+    <section id="tab-journal" class="tab-panel">
+      <div class="kpi-grid" id="journal-kpis"></div>
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Closed Trades (Net of 0.10% Round-Trip Fee)</h2>
+        </div>
+        <div class="table-wrap" id="journal-table"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SYSTEM (FLIGHT RECORDER) -->
+    <section id="tab-system" class="tab-panel">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Flight Recorder &amp; Diagnostic Controls</h2>
+          <div class="top-actions">
+            <label class="toggle-label">
+              <input type="checkbox" id="chk-exclude-tokenized" checked />
+              Exclude *BUSDT Tokenized Stocks
+            </label>
+            <button id="btn-copy-report" class="btn primary">1-Click Copy Report</button>
+          </div>
+        </div>
+        <div class="kpi-grid" id="sys-health-kpis"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">15-Minute Discovery Telemetry</h2>
+          <span class="pill" id="sys-disc-meta">Waiting for first tick</span>
+        </div>
+        <div class="kpi-grid" id="sys-disc-kpis"></div>
+        <div id="sys-passed-box" style="margin-bottom:12px;"></div>
+        <h3 class="section-title" style="margin:10px 0 8px;font-size:13px;">Top Rejected Coins (Exact 1Y_PF, 6M_PF, Trades &amp; Reason per Model)</h3>
+        <div class="table-wrap" id="sys-rejected-table"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Active Coins Live Snapshot</h2>
+        </div>
+        <div class="table-wrap" id="sys-snapshot-table"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Recent Universe Events (Last 15)</h2>
+        </div>
+        <div class="table-wrap" id="sys-events-table"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Recent Errors</h2>
+        </div>
+        <div class="table-wrap" id="sys-errors-table"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Plain-Text Flight Recorder Report</h2>
+        </div>
+        <pre id="sys-report-pre" class="report-pre">Loading diagnostic report...</pre>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
