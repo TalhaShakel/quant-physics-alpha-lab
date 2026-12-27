@@ -4,8 +4,8 @@
   "description": "Pure-math quantitative microstructure & physics signal lab on Binance Vision (Port 8086).",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090d16",
-  "theme_color": "#090d16",
+  "background_color": "#141A22",
+  "theme_color": "#141A22",
   "orientation": "portrait-primary",
   "icons": [
     {

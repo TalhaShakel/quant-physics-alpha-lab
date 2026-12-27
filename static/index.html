@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#090d16" />
+  <meta name="theme-color" content="#141A22" />
   <title>Quant Physics Alpha Lab (:8086)</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
@@ -73,7 +73,21 @@
           </div>
         </div>
       </div>
-      <div id="radar-grid" class="cards-grid"></div>
+      <div class="panel-block">
+        <div class="panel-header">
+          <h2 class="panel-title">Open Trades <span id="open-badge" class="badge open">0</span></h2>
+          <span class="panel-sub">Locked entries &amp; active profit tracking</span>
+        </div>
+        <div id="open-grid" class="cards-grid"></div>
+      </div>
+
+      <div class="panel-block">
+        <div class="panel-header">
+          <h2 class="panel-title">Watching (Waiting for Signal) <span id="watching-badge" class="badge watching">0</span></h2>
+          <span class="panel-sub">Do not enter early &mdash; waits for exact confirmation</span>
+        </div>
+        <div id="watching-grid" class="cards-grid"></div>
+      </div>
     </section>
 
     <!-- TAB 2: BACKTEST LAB -->

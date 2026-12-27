@@ -121,7 +121,7 @@ class BinanceVisionClient:
         limit: int = 500,
         end_time: int | None = None,
     ) -> list[dict[str, float]]:
-        """Fetch a single page (up to 1000 bars) of Spot klines."""
+        """Fetch klines from Binance Vision Spot, falling back to Binance Futures (fapi) for Futures-only pairs."""
         params: dict[str, Any] = {
             "symbol": symbol.upper(),
             "interval": interval,
@@ -129,8 +129,18 @@ class BinanceVisionClient:
         }
         if end_time is not None:
             params["endTime"] = int(end_time)
-        data = await self._get_json("/klines", params=params)
-        return parse_binance_klines(data if isinstance(data, list) else [])
+        try:
+            data = await self._get_json("/klines", params=params)
+            return parse_binance_klines(data if isinstance(data, list) else [])
+        except httpx.HTTPStatusError as exc:
+            if exc.response is not None and exc.response.status_code == 400:
+                # Coin may be Futures-only (e.g. FIGHTUSDT) — fallback to identical-schema fapi/v1/klines
+                client = await self._get_client()
+                f_resp = await client.get(f"{BINANCE_FAPI_BASE_URL}/klines", params=params)
+                if f_resp.status_code == 200:
+                    f_data = f_resp.json()
+                    return parse_binance_klines(f_data if isinstance(f_data, list) else [])
+            raise
 
     async def fetch_4h_history(
         self,

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 APP_NAME = "Quant Physics Alpha Lab"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.8"
 HOST = "127.0.0.1"
 PORT = 8086
 

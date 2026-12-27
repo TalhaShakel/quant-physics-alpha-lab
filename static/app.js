@@ -7,6 +7,7 @@ const state = {
   balanceUsd: Number(localStorage.getItem("qpal_balance_usd")) || 20,
   riskPct: Number(localStorage.getItem("qpal_risk_pct")) || 2,
   lastRadarData: null,
+  expandedSymbols: new Set(),
 };
 
 function computeSafeSizing(coin) {
@@ -80,113 +81,208 @@ function computeProgressPct(coin) {
   return Math.max(0, Math.min(100, pct));
 }
 
-function renderRadar(data) {
-  state.lastRadarData = data;
-  const coins = data.active_coins || [];
-  const counts = data.counts || { total: 0, open: 0, watching: 0 };
-  document.getElementById("kpi-active").textContent = `${counts.total} / 20`;
-  document.getElementById("kpi-open").textContent = String(counts.open);
-  document.getElementById("kpi-watching").textContent = String(counts.watching);
-  document.getElementById("kpi-scan-dur").textContent = `${Number(data.last_scan_duration_sec || 0).toFixed(2)}s`;
-  state.nextDiscoverySec = Number(data.next_discovery_sec || 0);
+function simpleModelName(model) {
+  if (model === "KALMAN_VR") return "Snap-Back";
+  if (model === "BIPOWER_JUMP") return "Spike Fade";
+  if (model === "SHANNON_OFI") return "Squeeze Move";
+  return model;
+}
 
-  const grid = document.getElementById("radar-grid");
-  if (!coins.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
-      <strong>No active coins qualified yet.</strong><br/>
-      Click <em>Run 15m Discovery</em> to evaluate Binance Vision $5M+ USDT pairs across KALMAN_VR, BIPOWER_JUMP, and SHANNON_OFI.
-    </div>`;
-    return;
+function calcBarrierChance(coin, targetPrice, alreadyHit) {
+  if (alreadyHit) return { pct: 100, label: "100% HIT", cls: "high" };
+  const live = Number(coin.live_price);
+  const sl = Number(coin.stop_loss);
+  const tp = Number(targetPrice);
+  const dir = coin.direction;
+  if (!Number.isFinite(live) || !Number.isFinite(sl) || !Number.isFinite(tp) || !dir) {
+    return { pct: 50, label: "--", cls: "mid" };
   }
+  const dSl = dir === "LONG" ? Math.max(0, live - sl) : Math.max(0, sl - live);
+  const dTp = dir === "LONG" ? Math.max(0, tp - live) : Math.max(0, live - tp);
+  if (dTp <= 0) return { pct: 100, label: "100% HIT", cls: "high" };
+  if (dSl <= 0) return { pct: 5, label: "5%", cls: "low" };
 
-  grid.innerHTML = coins.map((c) => {
-    const isOpen = c.status === "OPEN";
-    const dir = c.direction || "-";
-    const dirClass = dir === "LONG" ? "long" : dir === "SHORT" ? "short" : "";
-    const prog = computeProgressPct(c);
-    const m = c.metrics || {};
-    const checks = Array.isArray(c.confirmations) ? c.confirmations : [];
+  // Authentic First-Passage Barrier Probability blended conservatively with 1Y win rate
+  const pBarrier = dSl / (dSl + dTp);
+  const wr = Math.max(0.30, Math.min(0.85, (Number(coin.win_rate_1y) || 55) / 100));
+  const blended = Math.round((0.75 * pBarrier + 0.25 * wr) * 100);
+  const pct = Math.max(5, Math.min(95, blended));
+  const cls = pct >= 60 ? "high" : pct >= 35 ? "mid" : "low";
+  return { pct, label: `${pct}%`, cls };
+}
 
-    const checkRows = checks.length
-      ? checks.map((ck) => `
-          <div class="check-row">
-            <span class="check-name"><span class="dot ${ck.passed ? "pass" : "fail"}"></span>${esc(ck.name)}</span>
-            <span class="check-detail">${esc(ck.detail)}</span>
-          </div>`).join("")
-      : `<div class="check-row"><span class="check-detail">Awaiting next 60s live confirmation scan...</span></div>`;
+function buildSimpleGuidance(coin, tp1Prob) {
+  const isOpen = coin.status === "OPEN";
+  if (isOpen) {
+    if (coin.tp2_hit) {
+      return { cls: "safe-run", text: "Target 1 & 2 hit! Trailing stop is locking your profit." };
+    }
+    if (coin.tp1_hit) {
+      return { cls: "safe-run", text: "Target 1 hit! Stop Loss is safe at Entry. Let the rest run to Target 2." };
+    }
+    if (tp1Prob.pct < 25) {
+      return { cls: "warn-exit", text: `Warning: Price is close to Stop Loss (${tp1Prob.pct}% TP1 chance). Consider exiting safely.` };
+    }
+    return { cls: "safe-run", text: "Trade is running safely toward Target 1. Hold steady and let your Stop Loss protect you." };
+  }
+  if (coin.gate_state === "FUNDING_VETO") {
+    return { cls: "", text: "Paused: Funding fee is too high right now. Skipping to avoid extra fee." };
+  }
+  if (coin.gate_state === "PASS") {
+    return { cls: "", text: "Almost ready! Waiting for final buy/sell volume push to trigger entry." };
+  }
+  return { cls: "", text: "Waiting quietly: Market is not ready yet. Do not enter early." };
+}
 
-    return `
-      <article class="coin-card ${isOpen ? "is-open" : ""}">
-        <div class="card-head">
-          <div>
-            <div class="sym-title">${esc(c.symbol)}</div>
-            <div class="badges">
-              <span class="badge model">${esc(c.assigned_model)}</span>
-              <span class="badge ${isOpen ? "open" : "watching"}">${esc(c.status)}</span>
-              ${dir !== "-" ? `<span class="badge ${dirClass}">${esc(dir)}</span>` : ""}
-              ${c.is_locked ? `<span class="badge lock">LOCKED</span>` : ""}
-              ${c.is_tokenized_stock ? `<span class="badge stock">TOKENIZED</span>` : ""}
-            </div>
+function renderCoinCard(c) {
+  const isOpen = c.status === "OPEN";
+  const dir = c.direction || "-";
+  const dirLabel = dir === "LONG" ? "BUY / LONG" : dir === "SHORT" ? "SELL / SHORT" : "WAITING";
+  const dirClass = dir === "LONG" ? "long" : dir === "SHORT" ? "short" : "";
+  const prog = computeProgressPct(c);
+  const m = c.metrics || {};
+  const checks = Array.isArray(c.confirmations) ? c.confirmations : [];
+  const tp1Prob = calcBarrierChance(c, c.tp1, c.tp1_hit);
+  const tp2Prob = calcBarrierChance(c, c.tp2, c.tp2_hit);
+  const guidance = buildSimpleGuidance(c, tp1Prob);
+  const isExpanded = state.expandedSymbols.has(c.symbol);
+  const sz = computeSafeSizing(c);
+
+  const checkRows = checks.length
+    ? checks.map((ck) => `
+        <div class="check-row">
+          <span class="check-name"><span class="dot ${ck.passed ? "pass" : "fail"}"></span>${esc(ck.name)}</span>
+          <span class="check-detail">${esc(ck.detail)}</span>
+        </div>`).join("")
+    : `<div class="check-row"><span class="check-detail">Waiting for next 60s scan...</span></div>`;
+
+  return `
+    <article class="coin-card ${isOpen ? "is-open" : ""}">
+      <div class="card-head">
+        <div>
+          <div class="sym-title">${esc(c.symbol)}</div>
+          <div class="badges">
+            <span class="badge ${isOpen ? "open" : "watching"}">${isOpen ? "OPEN" : "WATCHING"}</span>
+            ${dir !== "-" ? `<span class="badge ${dirClass}">${dirLabel}</span>` : ""}
+            <span class="badge model">${esc(simpleModelName(c.assigned_model))}</span>
+            ${c.is_locked ? `<span class="badge lock">LOCKED</span>` : ""}
           </div>
-          <div class="price-hero">
-            <div class="price-live">$${fmtPrice(c.live_price)}</div>
-            <div class="pf-line">1Y PF ${Number(c.pf_1y).toFixed(2)} &bull; 6M ${Number(c.pf_6m).toFixed(2)} &bull; T:${c.trades_1y}</div>
+        </div>
+        <div class="price-hero">
+          <div class="price-live">$${fmtPrice(c.live_price)}</div>
+          <div class="pf-line">1Y PF ${Number(c.pf_1y).toFixed(2)} &bull; Win ${Number(c.win_rate_1y || 0).toFixed(0)}%</div>
+        </div>
+      </div>
+
+      <div class="levels-list">
+        <div class="lvl-row">
+          <span class="lvl-row-label">Entry</span>
+          <span class="lvl-row-right"><strong>${fmtPrice(c.entry_price)}</strong><button class="copy-chip" type="button" data-copy-val="${esc(c.entry_price ?? "")}" data-copy-lbl="Entry">Copy</button></span>
+        </div>
+        <div class="lvl-row sl">
+          <span class="lvl-row-label">Stop Loss</span>
+          <span class="lvl-row-right"><strong>${fmtPrice(c.stop_loss)}</strong><button class="copy-chip" type="button" data-copy-val="${esc(c.stop_loss ?? "")}" data-copy-lbl="SL">Copy</button></span>
+        </div>
+        <div class="lvl-row tp">
+          <span class="lvl-row-label">Target 1 ${c.tp1_hit ? "✓" : ""}</span>
+          <span class="lvl-row-right"><strong>${fmtPrice(c.tp1)}</strong><button class="copy-chip" type="button" data-copy-val="${esc(c.tp1 ?? "")}" data-copy-lbl="TP1">Copy</button></span>
+        </div>
+        <div class="lvl-row tp">
+          <span class="lvl-row-label">Target 2 ${c.tp2_hit ? "✓" : ""}</span>
+          <span class="lvl-row-right"><strong>${fmtPrice(c.tp2)}</strong><button class="copy-chip" type="button" data-copy-val="${esc(c.tp2 ?? "")}" data-copy-lbl="TP2">Copy</button></span>
+        </div>
+        <div class="lvl-row tp">
+          <span class="lvl-row-label">TP3 Trail Dist</span>
+          <span class="lvl-row-right"><strong>${fmtPrice(c.tp3_trail_dist)}</strong><button class="copy-chip" type="button" data-copy-val="${esc(c.tp3_trail_dist ?? "")}" data-copy-lbl="TP3 Trail">Copy</button></span>
+        </div>
+      </div>
+
+      <div class="tp-chance-row">
+        <div class="tp-pill ${tp1Prob.cls}"><span>TP1 Chance</span><strong>${tp1Prob.label}</strong></div>
+        <div class="tp-pill ${tp2Prob.cls}"><span>TP2 Chance</span><strong>${tp2Prob.label}</strong></div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar"><div class="progress-fill" style="width:${prog.toFixed(1)}%"></div></div>
+        <div class="progress-labels">
+          <span>SL</span>
+          <span>Checks: ${c.confirmations_pct}%</span>
+          <span>TP2</span>
+        </div>
+      </div>
+
+      ${sz ? `
+        <div class="sizing-strip">
+          <div class="lvl-cell"><span>SAFE LEV</span><strong class="${sz.safeLev >= 12 ? "lev-warn" : "lev-safe"}">${sz.safeLev}x</strong></div>
+          <div class="lvl-cell"><span>MARGIN</span><strong>$${sz.marginUsd}</strong></div>
+          <div class="lvl-cell"><span>SIZE</span><strong>$${sz.notionalUsd}</strong></div>
+          <div class="lvl-cell"><span>SL DIST</span><strong>${sz.slPct}%</strong></div>
+          ${sz.belowMinNotional ? `<div class="sizing-warn">Binance min order $5 &mdash; need min margin $${sz.minMarginFor5} at ${sz.safeLev}x</div>` : ""}
+        </div>` : ""}
+
+      <div class="reason-box ${guidance.cls}">${esc(guidance.text)}</div>
+
+      <details class="more-details" data-sym="${esc(c.symbol)}" ${isExpanded ? "open" : ""}>
+        <summary>More Details (${esc(c.assigned_model)})</summary>
+        <div class="more-body">
+          <div class="checklist">${checkRows}</div>
+          <div class="physics-strip">
+            <span>Z:<b>${m.z_kalman ?? "-"}</b></span>
+            <span>VR4:<b>${m.vr_4 ?? "-"}</b></span>
+            <span>&tau;<sub>1/2</sub>:<b>${m.ou_half_life ?? "-"}</b></span>
+            <span>J:<b>${m.j_share ?? "-"}</b></span>
+            <span>H:<b>${m.shannon_h ?? "-"}</b></span>
+            <span>OFI6:<b>${m.ofi_6 ?? "-"}</b></span>
+            <span>&sigma;<sub>BV</sub>:<b>${m.sigma_bv_pct ?? "-"}%</b></span>
+          </div>
+          <div class="pf-line">Technical Note: ${esc(c.status_reason)}</div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button class="btn danger" data-remove="${esc(c.symbol)}">Remove Coin</button>
           </div>
         </div>
+      </details>
+    </article>
+  `;
+}
 
-        <div class="levels-grid">
-          <div class="lvl-cell"><span>ENTRY</span><strong>${fmtPrice(c.entry_price)}</strong></div>
-          <div class="lvl-cell lvl-sl"><span>SL (1.8&sigma;)</span><strong>${fmtPrice(c.stop_loss)}</strong></div>
-          <div class="lvl-cell lvl-tp"><span>TP1 ${c.tp1_hit ? "(HIT)" : ""}</span><strong>${fmtPrice(c.tp1)}</strong></div>
-          <div class="lvl-cell lvl-tp"><span>TP2 ${c.tp2_hit ? "(HIT)" : ""}</span><strong>${fmtPrice(c.tp2)}</strong></div>
-        </div>
+function copyExactText(val, label) {
+  if (!val) return;
+  const done = () => showToast(`Copied ${label}: ${val}`);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(done).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      done();
+    });
+  } else {
+    const ta = document.createElement("textarea");
+    ta.value = val;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    done();
+  }
+}
 
-        <div class="progress-wrap">
-          <div class="progress-bar"><div class="progress-fill" style="width:${prog.toFixed(1)}%"></div></div>
-          <div class="progress-labels">
-            <span>SL</span>
-            <span>Confirmations: ${c.confirmations_pct}% (${esc(c.gate_state)})</span>
-            <span>TP3 Trail: ${fmtPrice(c.tp3_trail_dist)}</span>
-          </div>
-        </div>
-
-        <div class="checklist">${checkRows}</div>
-
-        ${(() => {
-          const sz = computeSafeSizing(c);
-          if (!sz) return "";
-          const levCls = sz.safeLev >= 12 ? "lev-warn" : "lev-safe";
-          return `
-            <div class="sizing-strip">
-              <div class="lvl-cell"><span>SAFE LEV</span><strong class="${levCls}">${sz.safeLev}x</strong></div>
-              <div class="lvl-cell"><span>MARGIN</span><strong>$${sz.marginUsd}</strong></div>
-              <div class="lvl-cell"><span>SIZE</span><strong>$${sz.notionalUsd}</strong></div>
-              <div class="lvl-cell"><span>SL DIST</span><strong>${sz.slPct}%</strong></div>
-              ${sz.belowMinNotional ? `<div class="sizing-warn">Binance min order $5 &mdash; need min margin $${sz.minMarginFor5} at ${sz.safeLev}x</div>` : ""}
-            </div>
-          `;
-        })()}
-
-        <div class="physics-strip">
-          <span>Z:<b>${m.z_kalman ?? "-"}</b></span>
-          <span>VR4:<b>${m.vr_4 ?? "-"}</b></span>
-          <span>&tau;<sub>1/2</sub>:<b>${m.ou_half_life ?? "-"}</b></span>
-          <span>J:<b>${m.j_share ?? "-"}</b></span>
-          <span>H:<b>${m.shannon_h ?? "-"}</b></span>
-          <span>OFI6:<b>${m.ofi_6 ?? "-"}</b></span>
-          <span>&sigma;<sub>BV</sub>:<b>${m.sigma_bv_pct ?? "-"}%</b></span>
-        </div>
-
-        <div class="reason-box">${esc(c.status_reason)}</div>
-
-        <div style="display:flex;justify-content:flex-end;">
-          <button class="btn danger" data-remove="${esc(c.symbol)}">Remove</button>
-        </div>
-      </article>
-    `;
-  }).join("");
-
-  grid.querySelectorAll("button[data-remove]").forEach((btn) => {
+function wireCardActions(container) {
+  container.querySelectorAll("button[data-copy-val]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      copyExactText(btn.getAttribute("data-copy-val"), btn.getAttribute("data-copy-lbl") || "Value");
+    });
+  });
+  container.querySelectorAll("details.more-details").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      const sym = det.getAttribute("data-sym");
+      if (det.open) state.expandedSymbols.add(sym);
+      else state.expandedSymbols.delete(sym);
+    });
+  });
+  container.querySelectorAll("button[data-remove]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const sym = btn.getAttribute("data-remove");
       await fetch(`/api/coins/${encodeURIComponent(sym)}`, { method: "DELETE" });
@@ -194,6 +290,38 @@ function renderRadar(data) {
       await refreshAll();
     });
   });
+}
+
+function renderRadar(data) {
+  state.lastRadarData = data;
+  const coins = data.active_coins || [];
+  const openCoins = coins.filter((c) => c.status === "OPEN");
+  const watchingCoins = coins.filter((c) => c.status !== "OPEN");
+
+  document.getElementById("kpi-active").textContent = `${coins.length} / 20`;
+  document.getElementById("kpi-open").textContent = String(openCoins.length);
+  document.getElementById("kpi-watching").textContent = String(watchingCoins.length);
+  document.getElementById("kpi-scan-dur").textContent = `${Number(data.last_scan_duration_sec || 0).toFixed(2)}s`;
+  document.getElementById("open-badge").textContent = String(openCoins.length);
+  document.getElementById("watching-badge").textContent = String(watchingCoins.length);
+  state.nextDiscoverySec = Number(data.next_discovery_sec || 0);
+
+  const openGrid = document.getElementById("open-grid");
+  const watchGrid = document.getElementById("watching-grid");
+
+  if (!openCoins.length) {
+    openGrid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No open trades right now. Watching coins below will move here automatically when confirmed.</div>`;
+  } else {
+    openGrid.innerHTML = openCoins.map(renderCoinCard).join("");
+    wireCardActions(openGrid);
+  }
+
+  if (!watchingCoins.length) {
+    watchGrid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No watching coins yet. Click <em>Run 15m Discovery</em> to scan Binance Vision.</div>`;
+  } else {
+    watchGrid.innerHTML = watchingCoins.map(renderCoinCard).join("");
+    wireCardActions(watchGrid);
+  }
 }
 
 function renderSystem(sys) {
