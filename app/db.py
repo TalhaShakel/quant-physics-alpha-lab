@@ -132,10 +132,17 @@ class Database:
                 """
             )
             # Default setting: exclude tokenized *BUSDT stocks by default
-            conn.execute(
-                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            for k, v in (
                 ("exclude_tokenized_stocks", "true"),
-            )
+                ("wa_enabled", "true"),
+                ("wa_target_type", "self"),
+                ("wa_target_value", ""),
+                ("wa_target_label", "My Own Number (Self-Chat)"),
+            ):
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                    (k, v),
+                )
             try:
                 conn.execute("ALTER TABLE discovery_runs ADD COLUMN skipped_funding INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:

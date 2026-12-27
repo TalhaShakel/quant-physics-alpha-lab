@@ -132,6 +132,50 @@
         <div class="kpi-grid" id="sys-health-kpis"></div>
       </div>
 
+      <div class="section-card" id="wa-qr-card">
+        <div class="section-head">
+          <h2 class="section-title">WhatsApp QR Connect &amp; Trade Journal (No Limits)</h2>
+          <div class="top-actions">
+            <span id="wa-status-pill" class="pill warn">CHECKING...</span>
+            <label class="toggle-label">
+              <input type="checkbox" id="chk-wa-enabled" checked />
+              Alerts Enabled
+            </label>
+          </div>
+        </div>
+        <div class="wa-layout">
+          <div class="wa-qr-box">
+            <img id="wa-qr-img" class="wa-qr-img" alt="WhatsApp QR Code" style="display:none;" />
+            <div id="wa-qr-placeholder" class="wa-qr-placeholder">Waiting for WhatsApp bridge...</div>
+          </div>
+          <div class="wa-controls">
+            <div class="pf-line" id="wa-connected-info">Target: <strong>My Own Number (Self-Chat)</strong> &bull; Sent: 0</div>
+            <div class="wa-field">
+              <label for="wa-group-select">Send Alerts To (Self or Joined Group)</label>
+              <div class="input-row" style="margin-bottom:0;">
+                <select id="wa-group-select" class="text-input" style="flex:1;min-width:220px;">
+                  <option value="self|">My Own Number (Self-Chat)</option>
+                </select>
+                <button id="btn-wa-save-target" class="btn">Save Target</button>
+                <button id="btn-wa-refresh-groups" class="btn">Refresh Groups</button>
+              </div>
+            </div>
+            <div class="wa-field">
+              <label for="wa-invite-input">Or Paste WhatsApp Group Invite Link</label>
+              <div class="input-row" style="margin-bottom:0;">
+                <input id="wa-invite-input" class="text-input" style="flex:1;min-width:220px;" type="text" placeholder="https://chat.whatsapp.com/..." />
+                <button id="btn-wa-link-group" class="btn primary">Link Group</button>
+              </div>
+            </div>
+            <div class="top-actions" style="margin-top:4px;">
+              <button id="btn-wa-test" class="btn primary">Send Test Message</button>
+              <button id="btn-wa-logout" class="btn danger">Disconnect / New QR</button>
+            </div>
+            <div class="pf-line" id="wa-error-line" style="color:var(--red);"></div>
+          </div>
+        </div>
+      </div>
+
       <div class="section-card">
         <div class="section-head">
           <h2 class="section-title">15-Minute Discovery Telemetry</h2>

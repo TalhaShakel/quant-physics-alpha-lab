@@ -26,16 +26,33 @@ from app.config import (
 from app.db import Database
 from app.engine import QuantPhysicsEngine
 from app.physics_models import extract_latest_metrics
+from app.whatsapp_client import WhatsAppBridgeClient, format_test_msg
 
 
 class SettingsPayload(BaseModel):
     exclude_tokenized_stocks: bool
 
 
-def create_app(db: Database | None = None, client: BinanceVisionClient | None = None) -> FastAPI:
+class WhatsAppConfigPayload(BaseModel):
+    enabled: bool = True
+    target_type: str = 'self'
+    target_value: str = ''
+    target_label: str = 'My Own Number (Self-Chat)'
+
+
+class WhatsAppInvitePayload(BaseModel):
+    invite_link: str
+
+
+def create_app(
+    db: Database | None = None,
+    client: BinanceVisionClient | None = None,
+    wa_client: WhatsAppBridgeClient | None = None,
+) -> FastAPI:
     database = db or Database()
     binance_client = client or BinanceVisionClient()
-    engine = QuantPhysicsEngine(database, binance_client)
+    whatsapp = wa_client or WhatsAppBridgeClient()
+    engine = QuantPhysicsEngine(database, binance_client, wa_client=whatsapp)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -78,6 +95,7 @@ def create_app(db: Database | None = None, client: BinanceVisionClient | None = 
     app.state.db = database
     app.state.client = binance_client
     app.state.engine = engine
+    app.state.wa_client = whatsapp
 
     # Mount static assets
     if STATIC_DIR.exists():
@@ -197,6 +215,74 @@ def create_app(db: Database | None = None, client: BinanceVisionClient | None = 
     async def update_settings(payload: SettingsPayload) -> dict[str, Any]:
         database.set_setting("exclude_tokenized_stocks", "true" if payload.exclude_tokenized_stocks else "false")
         return {"ok": True, "exclude_tokenized_stocks": payload.exclude_tokenized_stocks}
+
+
+    # --- WhatsApp QR & Trade Journal Routes (Zero Message Limits) ---
+    @app.get("/api/whatsapp/status")
+    async def get_whatsapp_status(refresh_groups: int = 0) -> dict[str, Any]:
+        bridge = await whatsapp.get_status(refresh_groups=bool(refresh_groups))
+        return {
+            **bridge,
+            "enabled": database.get_setting("wa_enabled", "true").lower() == "true",
+            "target_type": database.get_setting("wa_target_type", "self"),
+            "target_value": database.get_setting("wa_target_value", ""),
+            "target_label": database.get_setting("wa_target_label", "My Own Number (Self-Chat)"),
+        }
+
+    @app.post("/api/whatsapp/config")
+    async def post_whatsapp_config(payload: WhatsAppConfigPayload) -> dict[str, Any]:
+        t_type = payload.target_type.strip().lower()
+        if t_type not in ("self", "group_jid", "group_invite", "phone"):
+            raise HTTPException(status_code=400, detail="Invalid target_type")
+        database.set_setting("wa_enabled", "true" if payload.enabled else "false")
+        database.set_setting("wa_target_type", t_type)
+        database.set_setting("wa_target_value", payload.target_value.strip())
+        database.set_setting("wa_target_label", payload.target_label.strip() or t_type)
+        return {
+            "ok": True,
+            "enabled": payload.enabled,
+            "target_type": t_type,
+            "target_value": payload.target_value.strip(),
+            "target_label": payload.target_label.strip() or t_type,
+        }
+
+    @app.post("/api/whatsapp/resolve-group")
+    async def post_whatsapp_resolve_group(payload: WhatsAppInvitePayload) -> dict[str, Any]:
+        link = payload.invite_link.strip()
+        if not link:
+            raise HTTPException(status_code=400, detail="Invite link required")
+        try:
+            res = await whatsapp.resolve_group(link)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        gid = res["group_id"]
+        subject = res.get("subject") or gid
+        database.set_setting("wa_target_type", "group_jid")
+        database.set_setting("wa_target_value", gid)
+        database.set_setting("wa_target_label", subject)
+        return {"ok": True, "group_id": gid, "subject": subject}
+
+    @app.post("/api/whatsapp/test")
+    async def post_whatsapp_test() -> dict[str, Any]:
+        t_type = database.get_setting("wa_target_type", "self")
+        t_val = database.get_setting("wa_target_value", "")
+        try:
+            res = await whatsapp.send_message(format_test_msg(), target_type=t_type, target_value=t_val)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=res.get("error", "Send failed"))
+            return {"ok": True, **res}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"WhatsApp send failed: {exc}") from exc
+
+    @app.post("/api/whatsapp/logout")
+    async def post_whatsapp_logout() -> dict[str, Any]:
+        try:
+            res = await whatsapp.logout()
+            return {"ok": True, **res}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"WhatsApp logout failed: {exc}") from exc
 
     return app
 

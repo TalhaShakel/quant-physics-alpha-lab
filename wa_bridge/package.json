@@ -1,0 +1,14 @@
+{
+  "name": "qpal-wa-bridge",
+  "version": "1.0.9",
+  "description": "Lightweight local WhatsApp QR bridge for Quant Physics Alpha Lab (:8086) — zero message caps",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

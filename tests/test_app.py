@@ -422,5 +422,70 @@ class QuantPhysicsAlphaLabTests(unittest.TestCase):
             self.assertIn("FUNDING VETO", c["status_reason"])
 
 
+
+    def test_whatsapp_trade_journal_and_group_target(self) -> None:
+        from app.whatsapp_client import format_trade_open_msg, format_tp_hit_msg, format_trade_close_msg
+
+        open_msg = format_trade_open_msg(
+            "EDENUSDT", "SHANNON_OFI", "SHORT",
+            0.05923, 0.064, 0.05595, 0.053, 0.005, 80, 1.34, 1.98, 65.0
+        )
+        self.assertIn("NEW TRADE OPENED", open_msg)
+        self.assertIn("EDENUSDT", open_msg)
+        self.assertIn("Safe Leverage", open_msg)
+
+        tp_msg = format_tp_hit_msg("EDENUSDT", "SHANNON_OFI", "SHORT", "TP1", 0.05595, 0.05923, 0.0558)
+        self.assertIn("TP1 HIT", tp_msg)
+
+        close_msg = format_trade_close_msg(
+            "EDENUSDT", "SHANNON_OFI", "SHORT", 0.05923, 0.05002,
+            "CLOSED_TP3_TRAIL", 11.4, True, True, 6, 4, 66.7, 7.9
+        )
+        self.assertIn("TRADE JOURNAL CLOSE", close_msg)
+        self.assertIn("Cumulative Net PnL", close_msg)
+
+        class MockWAClient:
+            def __init__(self) -> None:
+                self.sent: list[dict[str, str]] = []
+
+            async def get_status(self, refresh_groups: bool = False) -> dict[str, Any]:
+                return {
+                    "ok": True, "bridge_online": True, "connected": True,
+                    "state": "CONNECTED", "qr_data_url": "", "self_number": "923001234567",
+                    "groups": [{"id": "123456@g.us", "subject": "Alpha Signals", "participants": 3}],
+                    "sent_count": len(self.sent), "last_error": "",
+                }
+
+            async def resolve_group(self, invite_link: str) -> dict[str, Any]:
+                return {"ok": True, "group_id": "123456@g.us", "subject": "Alpha Signals"}
+
+            async def send_message(self, message: str, target_type: str = "self", target_value: str = "") -> dict[str, Any]:
+                self.sent.append({"message": message, "target_type": target_type, "target_value": target_value})
+                return {"ok": True, "sent_count": len(self.sent)}
+
+            async def logout(self) -> dict[str, Any]:
+                return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / "wa.db")
+            wa_mock = MockWAClient()
+            app = create_app(db=db, client=MockBinanceClient(), wa_client=wa_mock)
+            with TestClient(app) as tc:
+                st = tc.get("/api/whatsapp/status")
+                self.assertEqual(st.status_code, 200)
+                self.assertTrue(st.json()["connected"])
+
+                rg = tc.post("/api/whatsapp/resolve-group", json={"invite_link": "https://chat.whatsapp.com/ABC123DEF456GHI789"})
+                self.assertEqual(rg.status_code, 200)
+                self.assertEqual(rg.json()["group_id"], "123456@g.us")
+
+                # Verify zero rate caps: send 5 back-to-back messages immediately
+                for _ in range(5):
+                    r = tc.post("/api/whatsapp/test")
+                    self.assertEqual(r.status_code, 200)
+                self.assertEqual(len(wa_mock.sent), 5)
+                self.assertEqual(wa_mock.sent[0]["target_value"], "123456@g.us")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

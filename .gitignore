@@ -3,3 +3,7 @@ data/
 __pycache__/
 *.pyc
 *.db*
+
+wa_bridge/node_modules/
+wa_bridge/auth_state/
+.pip_cache/

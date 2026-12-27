@@ -3,7 +3,7 @@
 from pathlib import Path
 
 APP_NAME = "Quant Physics Alpha Lab"
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 HOST = "127.0.0.1"
 PORT = 8086
 
@@ -89,3 +89,6 @@ STABLECOIN_BASES = frozenset({
 })
 
 MODEL_NAMES = ("KALMAN_VR", "BIPOWER_JUMP", "SHANNON_OFI")
+
+# Local WhatsApp QR Bridge (zero message caps)
+WA_BRIDGE_URL = "http://127.0.0.1:8096"

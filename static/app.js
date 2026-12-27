@@ -619,7 +619,151 @@ function wireUI() {
   }
 }
 
+
+async function refreshWhatsApp(refreshGroups = false) {
+  try {
+    const res = await fetch(`/api/whatsapp/status${refreshGroups ? "?refresh_groups=1" : ""}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    renderWhatsAppStatus(data);
+  } catch {}
+}
+
+function renderWhatsAppStatus(wa) {
+  const pill = document.getElementById("wa-status-pill");
+  const img = document.getElementById("wa-qr-img");
+  const ph = document.getElementById("wa-qr-placeholder");
+  const info = document.getElementById("wa-connected-info");
+  const errEl = document.getElementById("wa-error-line");
+  const chk = document.getElementById("chk-wa-enabled");
+  const sel = document.getElementById("wa-group-select");
+  if (!pill || !img || !ph) return;
+
+  chk.checked = Boolean(wa.enabled);
+  const st = wa.state || "BRIDGE_OFFLINE";
+  if (wa.connected) {
+    pill.textContent = "CONNECTED";
+    pill.className = "pill ok";
+    img.style.display = "none";
+    ph.style.display = "block";
+    ph.textContent = `Connected ✓\n+${wa.self_number || "WhatsApp"}`;
+  } else if (st === "QR_READY" && wa.qr_data_url) {
+    pill.textContent = "SCAN QR CODE";
+    pill.className = "pill warn";
+    img.src = wa.qr_data_url;
+    img.style.display = "block";
+    ph.style.display = "none";
+  } else if (st === "BRIDGE_OFFLINE") {
+    pill.textContent = "BRIDGE OFFLINE";
+    pill.className = "pill err";
+    img.style.display = "none";
+    ph.style.display = "block";
+    ph.textContent = "Run start_app.bat (with Node.js installed) to start WhatsApp QR Bridge on :8096.";
+  } else {
+    pill.textContent = st;
+    pill.className = "pill warn";
+    img.style.display = "none";
+    ph.style.display = "block";
+    ph.textContent = "Generating QR code...";
+  }
+
+  info.innerHTML = `Target: <strong>${esc(wa.target_label || "My Own Number (Self-Chat)")}</strong> &bull; Sent: <strong>${wa.sent_count || 0}</strong> (No limits)`;
+  errEl.textContent = wa.last_error || "";
+
+  const groups = Array.isArray(wa.groups) ? wa.groups : [];
+  const currentKey = `${wa.target_type || "self"}|${wa.target_value || ""}`;
+  const opts = [`<option value="self|">My Own Number (Self-Chat)</option>`];
+  groups.forEach((g) => {
+    const val = `group_jid|${g.id}`;
+    opts.push(`<option value="${esc(val)}">${esc(g.subject)} (${g.participants || "?"} members)</option>`);
+  });
+  if (wa.target_type === "group_jid" && wa.target_value && !groups.some((g) => g.id === wa.target_value)) {
+    opts.push(`<option value="${esc(currentKey)}">${esc(wa.target_label || wa.target_value)}</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = currentKey;
+}
+
+function wireWhatsAppControls() {
+  const chk = document.getElementById("chk-wa-enabled");
+  const sel = document.getElementById("wa-group-select");
+  const saveBtn = document.getElementById("btn-wa-save-target");
+  const refreshBtn = document.getElementById("btn-wa-refresh-groups");
+  const linkBtn = document.getElementById("btn-wa-link-group");
+  const testBtn = document.getElementById("btn-wa-test");
+  const logoutBtn = document.getElementById("btn-wa-logout");
+
+  if (!chk || !saveBtn) return;
+
+  const saveConfig = async () => {
+    const [tType, tVal] = (sel.value || "self|").split("|");
+    const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "My Own Number (Self-Chat)";
+    const res = await fetch("/api/whatsapp/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: chk.checked,
+        target_type: tType || "self",
+        target_value: tVal || "",
+        target_label: label,
+      }),
+    });
+    if (res.ok) {
+      showToast("WhatsApp target saved!");
+      await refreshWhatsApp(false);
+    }
+  };
+
+  chk.addEventListener("change", saveConfig);
+  saveBtn.addEventListener("click", saveConfig);
+  refreshBtn.addEventListener("click", () => refreshWhatsApp(true));
+
+  linkBtn.addEventListener("click", async () => {
+    const inp = document.getElementById("wa-invite-input");
+    const link = (inp.value || "").trim();
+    if (!link) return showToast("Paste a WhatsApp group invite link first");
+    linkBtn.disabled = true;
+    try {
+      const res = await fetch("/api/whatsapp/resolve-group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ invite_link: link }),
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(data.detail || "Could not link group");
+      inp.value = "";
+      showToast(`Linked group: ${data.subject}`);
+      await refreshWhatsApp(true);
+    } finally {
+      linkBtn.disabled = false;
+    }
+  });
+
+  testBtn.addEventListener("click", async () => {
+    testBtn.disabled = true;
+    try {
+      const res = await fetch("/api/whatsapp/test", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) return showToast(data.detail || "Test failed");
+      showToast("Test message sent on WhatsApp!");
+      await refreshWhatsApp(false);
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+
+  logoutBtn.addEventListener("click", async () => {
+    await fetch("/api/whatsapp/logout", { method: "POST" });
+    showToast("Disconnected — waiting for fresh QR code");
+    setTimeout(() => refreshWhatsApp(false), 1800);
+  });
+
+  refreshWhatsApp(false);
+  setInterval(() => refreshWhatsApp(false), 5000);
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   wireUI();
+  wireWhatsAppControls();
   refreshAll();
 });

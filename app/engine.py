@@ -34,6 +34,13 @@ from app.config import (
     STABLECOIN_BASES,
 )
 from app.db import Database
+from app.whatsapp_client import (
+    WhatsAppBridgeClient,
+    format_tp_hit_msg,
+    format_trade_close_msg,
+    format_trade_open_msg,
+    format_universe_update_msg,
+)
 from app.physics_models import (
     compute_15m_ofi,
     compute_btc_beta_residual,
@@ -80,9 +87,10 @@ def _fmt_ts(ts: float | None) -> str:
 class QuantPhysicsEngine:
     """Coordinates 15m auto-discovery, 60s live tracking, strict trade locking, and Flight Recorder."""
 
-    def __init__(self, db: Database, client: BinanceVisionClient) -> None:
+    def __init__(self, db: Database, client: BinanceVisionClient, wa_client: WhatsAppBridgeClient | None = None) -> None:
         self.db = db
         self.client = client
+        self.wa_client = wa_client
         self.started_at: float = time.time()
         self.last_live_scan_at: float | None = None
         self.last_live_scan_duration: float = 0.0
@@ -91,6 +99,29 @@ class QuantPhysicsEngine:
         self._scan_lock = asyncio.Lock()
         self.is_discovering: bool = False
         self.is_scanning: bool = False
+
+
+    def _wa_notify_bg(self, message: str) -> None:
+        """Fire-and-forget WhatsApp alert with zero rate limits; never blocks trading loop."""
+        if self.wa_client is None:
+            return
+        if self.db.get_setting("wa_enabled", "true").lower() != "true":
+            return
+        target_type = self.db.get_setting("wa_target_type", "self")
+        target_value = self.db.get_setting("wa_target_value", "")
+
+        async def _send() -> None:
+            try:
+                await self.wa_client.send_message(message, target_type=target_type, target_value=target_value)
+            except Exception:
+                # Bridge offline or not scanned yet — silently ignore so core engine stays HEALTHY
+                pass
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_send())
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------
     # 1. 15-MINUTE AUTO-DISCOVERY ENGINE
@@ -312,6 +343,14 @@ class QuantPhysicsEngine:
                     f"Added via {best['model']}{tag_note} (1Y PF={best['pf_1y']:.2f}, 6M PF={best['pf_6m']:.2f}, Trades={best['trades_1y']})",
                     model=best["model"],
                 )
+                self._wa_notify_bg(
+                    format_universe_update_msg(
+                        "ADDED",
+                        sym,
+                        best["model"],
+                        f"Qualified via {best['model']}{tag_note} | 1Y PF={best['pf_1y']:.2f}, 6M PF={best['pf_6m']:.2f}, Trades={best['trades_1y']}",
+                    )
+                )
                 added_symbols.append(
                     {
                         "symbol": sym,
@@ -531,6 +570,7 @@ class QuantPhysicsEngine:
                                         f"TP1 hit at {_fmt_price(tp1)}; partial booked & SL locked at BE ({_fmt_price(entry)})",
                                         model=model,
                                     )
+                                    self._wa_notify_bg(format_tp_hit_msg(sym, model, direction, "TP1", tp1, sl, live_px))
                                 if tp1_hit and not tp2_hit and (last_15m_high >= tp2 or live_px >= tp2):
                                     tp2_hit = True
                                     self.db.log_universe_event(
@@ -538,6 +578,7 @@ class QuantPhysicsEngine:
                                         f"TP2 hit at {_fmt_price(tp2)}; runner trailing by 2.2*sigma_BV",
                                         model=model,
                                     )
+                                    self._wa_notify_bg(format_tp_hit_msg(sym, model, direction, "TP2", tp2, sl, live_px))
                         else:  # SHORT
                             if tp1_hit:
                                 peak = min(peak, last_15m_low, live_px)
@@ -559,6 +600,7 @@ class QuantPhysicsEngine:
                                         f"TP1 hit at {_fmt_price(tp1)}; partial booked & SL locked at BE ({_fmt_price(entry)})",
                                         model=model,
                                     )
+                                    self._wa_notify_bg(format_tp_hit_msg(sym, model, direction, "TP1", tp1, sl, live_px))
                                 if tp1_hit and not tp2_hit and (last_15m_low <= tp2 or live_px <= tp2):
                                     tp2_hit = True
                                     self.db.log_universe_event(
@@ -566,6 +608,7 @@ class QuantPhysicsEngine:
                                         f"TP2 hit at {_fmt_price(tp2)}; runner trailing by 2.2*sigma_BV",
                                         model=model,
                                     )
+                                    self._wa_notify_bg(format_tp_hit_msg(sym, model, direction, "TP2", tp2, sl, live_px))
 
                         if closed_reason:
                             # Compute weighted net PnL (40% TP1, 30% TP2, 30% final runner) minus 0.10% RT fee
@@ -603,6 +646,17 @@ class QuantPhysicsEngine:
                                 "TRADE_CLOSE", sym,
                                 f"{direction} closed ({closed_reason}) @ {_fmt_price(exit_px)} | Net PnL: {net_pnl_pct:+.2f}%",
                                 model=model,
+                            )
+                            all_hist = self.db.list_trade_history(limit=500)
+                            tot_t = len(all_hist)
+                            wins_t = sum(1 for tr in all_hist if float(tr["net_pnl_pct"]) > 0)
+                            wr_t = (wins_t / tot_t * 100.0) if tot_t else 0.0
+                            cum_pnl = sum(float(tr["net_pnl_pct"]) for tr in all_hist)
+                            self._wa_notify_bg(
+                                format_trade_close_msg(
+                                    sym, model, direction, entry, exit_px, closed_reason,
+                                    net_pnl_pct, tp1_hit, tp2_hit, tot_t, wins_t, wr_t, cum_pnl,
+                                )
                             )
                             # Unlock and return to WATCHING
                             coin.update(
@@ -679,6 +733,14 @@ class QuantPhysicsEngine:
                                 f"Missed WATCHING {prev_dir} moved past TP1 ({_fmt_price(prev_tp1)}) @ {_fmt_price(live_px)}; 4h cooldown",
                                 model=model,
                             )
+                            self._wa_notify_bg(
+                                format_universe_update_msg(
+                                    "REMOVED_MISSED_TP1",
+                                    sym,
+                                    model,
+                                    f"Armed WATCHING {prev_dir} moved past TP1 ({_fmt_price(prev_tp1)}) @ {_fmt_price(live_px)}; 4h cooldown.",
+                                )
+                            )
                             scanned += 1
                             continue
 
@@ -725,6 +787,13 @@ class QuantPhysicsEngine:
                             sym,
                             f"OPENED & LOCKED {sig_dir} via {model} @ {_fmt_price(live_px)} (SL {_fmt_price(levels['stop_loss'])}, TP1 {_fmt_price(levels['tp1'])}, Conf {pct}%)",
                             model=model,
+                        )
+                        self._wa_notify_bg(
+                            format_trade_open_msg(
+                                sym, model, sig_dir, live_px,
+                                levels["stop_loss"], levels["tp1"], levels["tp2"], levels["tp3_trail_dist"],
+                                pct, float(coin["pf_1y"]), float(coin["pf_6m"]), float(coin.get("win_rate_1y", 0.0)),
+                            )
                         )
                     else:
                         # Exact human-readable reason why it is still WATCHING
