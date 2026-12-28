@@ -295,6 +295,20 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+
+// Keep bridge alive on transient Baileys/WhatsApp server retry errors (e.g. sendRetryRequest 400/500)
+process.on("unhandledRejection", (err) => {
+  const msg = String((err && (err.message || err.output?.payload?.message)) || err || "");
+  lastError = `Ignored transient WA error: ${msg}`.slice(0, 220);
+  console.warn("[WA Bridge] Ignored unhandledRejection:", msg);
+});
+
+process.on("uncaughtException", (err) => {
+  const msg = String((err && err.message) || err || "");
+  lastError = `Recovered exception: ${msg}`.slice(0, 220);
+  console.warn("[WA Bridge] Recovered uncaughtException:", msg);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`[WA Bridge] Listening strictly on http://${HOST}:${PORT}`);
   startSocket();
